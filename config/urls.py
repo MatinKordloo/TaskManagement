@@ -23,7 +23,7 @@ urlpatterns = [
 
     # Display API documentation using the Swagger interface
     path(
-        "api/docs/",
+        "api/openapi/",
         SpectacularSwaggerView.as_view(url_name="schema"),
         name="swagger-ui",
     ),
