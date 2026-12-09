@@ -1,314 +1,231 @@
-# Import APIView to create class-based API views
 from rest_framework.views import APIView
-
-# Import Response to send API responses
 from rest_framework.response import Response
-
-# Import HTTP status codes
 from rest_framework import status
-
-# Import permission to allow only authenticated users
 from rest_framework.permissions import IsAuthenticated
 
-# Import extend_schema to document API endpoints in Swagger
 from drf_spectacular.utils import extend_schema
 
-# Import serializers used to validate project data
-from .serializers import ProjectSerializer, ProjectMemberSerializer
-
-# Import functions used to manage projects in MongoDB
-from .project_repository import (
-    create_project,
-    get_projects_by_user,
-    get_project_by_id,
-    get_accessible_project_by_id,
-    update_project,
-    delete_project,
-    add_project_member,
+from .serializers import (
+    ProjectCreateSerializer,
+    ProjectUpdateSerializer,
 )
 
-# Import the function used to find users by email
-from accounts.user_repository import get_user_by_email
+from .project_repository import (
+    create_project,
+    get_projects_by_workspace,
+    get_project_by_id,
+    update_project,
+    delete_project,
+)
+
+from workspaces.workspace_repository import get_workspace_by_id
+
+from workspaces.member_repository import (
+    get_workspace_membership,
+    get_user_workspace_memberships,
+)
 
 
-# Handle project creation and project listing
+def format_project(project):
+    return {
+        "id": str(project["_id"]),
+        "workspace_id": project["workspace_id"],
+        "name": project["name"],
+        "description": project.get("description", ""),
+        "created_at": project["created_at"].isoformat(),
+        "updated_at": project["updated_at"].isoformat(),
+    }
+
+
 class ProjectListCreateView(APIView):
-
-    # Allow access only to authenticated users
     permission_classes = [IsAuthenticated]
 
-    # Document the project creation endpoint in Swagger
     @extend_schema(
-        request=ProjectSerializer,
-        responses={201: dict, 400: dict},
+        request=ProjectCreateSerializer,
+        responses={201: dict, 400: dict, 403: dict, 404: dict},
         auth=[{"BearerAuth": []}]
     )
-
-    # Handle POST requests to create a new project
     def post(self, request):
+        serializer = ProjectCreateSerializer(data=request.data)
 
-        # Create a serializer to validate the submitted project data
-        serializer = ProjectSerializer(data=request.data)
-
-        # Check whether the submitted data is valid
-        if serializer.is_valid():
-
-            # Get the validated project data
-            project_data = serializer.validated_data
-
-            # Set the authenticated user as the project owner
-            project_data["owner_id"] = request.user.id
-
-            # Save the new project in MongoDB
-            project = create_project(project_data)
-
-            # Return a success response with the created project information
+        if not serializer.is_valid():
             return Response(
-                {
-                    "message": "Project created successfully.",
-                    "project": {
-                        "id": str(project["_id"]),
-                        "name": project["name"],
-                        "description": project.get("description", ""),
-                        "members": project.get("members", [])
-                    }
-                },
-                status=status.HTTP_201_CREATED
+                serializer.errors,
+                status=status.HTTP_400_BAD_REQUEST
             )
 
-        # Return validation errors if the submitted data is invalid
-        return Response(
-            serializer.errors,
-            status=status.HTTP_400_BAD_REQUEST
+        project_data = serializer.validated_data
+        workspace_id = project_data["workspace_id"]
+
+        workspace = get_workspace_by_id(workspace_id)
+
+        if workspace is None:
+            return Response(
+                {"error": "Workspace not found."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        membership = get_workspace_membership(
+            workspace_id,
+            request.user.id
         )
 
-    # Document the project listing endpoint in Swagger
+        if membership is None:
+            return Response(
+                {"error": "You are not a member of this workspace."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        if membership["role"] not in ["owner", "admin"]:
+            return Response(
+                {"error": "Only workspace owners and admins can create projects."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        project = create_project(project_data)
+
+        return Response(
+            {
+                "message": "Project created successfully.",
+                "project": format_project(project)
+            },
+            status=status.HTTP_201_CREATED
+        )
+
     @extend_schema(
         responses={200: dict},
         auth=[{"BearerAuth": []}]
     )
-
-    # Handle GET requests to list the user's projects
     def get(self, request):
+        memberships = get_user_workspace_memberships(request.user.id)
 
-        # Get all projects owned by the authenticated user
-        projects = get_projects_by_user(request.user.id)
+        projects = []
 
-        # Create an empty list to store formatted project data
-        project_list = []
+        for membership in memberships:
+            workspace_projects = get_projects_by_workspace(
+                membership["workspace_id"]
+            )
 
-        # Process each project returned from MongoDB
-        for project in projects:
+            for project in workspace_projects:
+                projects.append(format_project(project))
 
-            # Add the project's information to the response list
-            project_list.append({
-                "id": str(project["_id"]),
-                "name": project["name"],
-                "description": project.get("description", ""),
-                "members": project.get("members", []),
-                "owner_id": project["owner_id"]
-            })
-
-        # Return the list of projects
         return Response({
-            "projects": project_list
+            "count": len(projects),
+            "projects": projects
         })
 
 
-# Handle retrieving, updating, and deleting a project
 class ProjectDetailView(APIView):
-
-    # Allow access only to authenticated users
     permission_classes = [IsAuthenticated]
 
-    # Document the project detail endpoint in Swagger
+    def get_project_and_membership(self, project_id, user_id):
+        project = get_project_by_id(project_id)
+
+        if project is None:
+            return None, None
+
+        membership = get_workspace_membership(
+            project["workspace_id"],
+            user_id
+        )
+
+        return project, membership
+
     @extend_schema(
         responses={200: dict, 404: dict},
         auth=[{"BearerAuth": []}]
     )
-
-    # Handle GET requests to retrieve a project
     def get(self, request, project_id):
-
-        # Find a project that the current user is allowed to access
-        project = get_accessible_project_by_id(
+        project, membership = self.get_project_and_membership(
             project_id,
             request.user.id
         )
 
-        # Check whether the project exists and is accessible
-        if project is None:
+        if project is None or membership is None:
             return Response(
                 {"error": "Project not found."},
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        # Return the project's information
+        return Response(format_project(project))
+
+    @extend_schema(
+        request=ProjectUpdateSerializer,
+        responses={200: dict, 400: dict, 403: dict, 404: dict},
+        auth=[{"BearerAuth": []}]
+    )
+    def put(self, request, project_id):
+        project, membership = self.get_project_and_membership(
+            project_id,
+            request.user.id
+        )
+
+        if project is None or membership is None:
+            return Response(
+                {"error": "Project not found."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        if membership["role"] not in ["owner", "admin"]:
+            return Response(
+                {"error": "Only workspace owners and admins can update projects."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        serializer = ProjectUpdateSerializer(data=request.data)
+
+        if not serializer.is_valid():
+            return Response(
+                serializer.errors,
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        updated_project = update_project(
+            project_id,
+            serializer.validated_data
+        )
+
+        if updated_project is None:
+            return Response(
+                {"error": "Project update failed."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
         return Response({
-            "id": str(project["_id"]),
-            "name": project["name"],
-            "description": project.get("description", ""),
-            "members": project.get("members", []),
-            "owner_id": project["owner_id"]
+            "message": "Project updated successfully.",
+            "project": format_project(updated_project)
         })
 
-    # Document the project update endpoint in Swagger
     @extend_schema(
-        request=ProjectSerializer,
-        responses={200: dict, 400: dict, 404: dict},
+        responses={200: dict, 403: dict, 404: dict},
         auth=[{"BearerAuth": []}]
     )
-
-    # Handle PUT requests to update a project
-    def put(self, request, project_id):
-
-        # Find the project owned by the authenticated user
-        project = get_project_by_id(
+    def delete(self, request, project_id):
+        project, membership = self.get_project_and_membership(
             project_id,
             request.user.id
         )
 
-        # Check whether the project exists
-        if project is None:
+        if project is None or membership is None:
             return Response(
                 {"error": "Project not found."},
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        # Create a serializer to validate the updated project data
-        serializer = ProjectSerializer(data=request.data)
-
-        # Check whether the submitted data is valid
-        if serializer.is_valid():
-
-            # Update the project in MongoDB
-            updated_project = update_project(
-                project_id,
-                request.user.id,
-                serializer.validated_data
+        if membership["role"] not in ["owner", "admin"]:
+            return Response(
+                {"error": "Only workspace owners and admins can delete projects."},
+                status=status.HTTP_403_FORBIDDEN
             )
 
-            # Return a success response with the updated project information
-            return Response({
-                "message": "Project updated successfully.",
-                "project": {
-                    "id": str(updated_project["_id"]),
-                    "name": updated_project["name"],
-                    "description": updated_project.get("description", ""),
-                    "members": updated_project.get("members", [])
-                }
-            })
+        deleted = delete_project(project_id)
 
-        # Return validation errors if the submitted data is invalid
-        return Response(
-            serializer.errors,
-            status=status.HTTP_400_BAD_REQUEST
-        )
-
-    # Document the project deletion endpoint in Swagger
-    @extend_schema(
-        responses={200: dict, 404: dict},
-        auth=[{"BearerAuth": []}]
-    )
-
-    # Handle DELETE requests to remove a project
-    def delete(self, request, project_id):
-
-        # Delete the project if it belongs to the authenticated user
-        deleted = delete_project(
-            project_id,
-            request.user.id
-        )
-
-        # Check whether the project was found and deleted
         if not deleted:
             return Response(
-                {"error": "Project not found."},
-                status=status.HTTP_404_NOT_FOUND
+                {"error": "Project deletion failed."},
+                status=status.HTTP_400_BAD_REQUEST
             )
 
-        # Return a success message after deletion
         return Response({
             "message": "Project deleted successfully."
         })
-
-
-# Handle adding a member to a project
-class ProjectMemberView(APIView):
-
-    # Allow access only to authenticated users
-    permission_classes = [IsAuthenticated]
-
-    # Document the add-member endpoint in Swagger
-    @extend_schema(
-        request=ProjectMemberSerializer,
-        responses={200: dict, 400: dict, 404: dict},
-        auth=[{"BearerAuth": []}]
-    )
-
-    # Handle POST requests to add a project member
-    def post(self, request, project_id):
-
-        # Find the project owned by the authenticated user
-        project = get_project_by_id(
-            project_id,
-            request.user.id
-        )
-
-        # Check whether the project exists
-        if project is None:
-            return Response(
-                {"error": "Project not found."},
-                status=status.HTTP_404_NOT_FOUND
-            )
-
-        # Validate the submitted member information
-        serializer = ProjectMemberSerializer(data=request.data)
-
-        # Continue if the submitted data is valid
-        if serializer.is_valid():
-
-            # Get the email address from the validated data
-            email = serializer.validated_data["email"]
-
-            # Find the user in MongoDB using their email
-            member = get_user_by_email(email)
-
-            # Check whether the user exists
-            if member is None:
-                return Response(
-                    {"error": "User not found."},
-                    status=status.HTTP_404_NOT_FOUND
-                )
-
-            # Convert the member's MongoDB ID to a string
-            member_id = str(member["_id"])
-
-            # Prevent the project owner from being added as a member
-            if member_id == request.user.id:
-                return Response(
-                    {"error": "Project owner cannot be added as a member."},
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-
-            # Add the selected user to the project's members
-            add_project_member(
-                project_id,
-                request.user.id,
-                member_id
-            )
-
-            # Return a success response with the new member's information
-            return Response({
-                "message": "Member added successfully.",
-                "member": {
-                    "username": member["username"],
-                    "email": member["email"]
-                }
-            })
-
-        # Return validation errors if the submitted data is invalid
-        return Response(
-            serializer.errors,
-            status=status.HTTP_400_BAD_REQUEST
-        )

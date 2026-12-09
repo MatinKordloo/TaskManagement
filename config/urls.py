@@ -8,20 +8,13 @@ from drf_spectacular.views import (
 
 
 urlpatterns = [
-
-    # Connect the accounts app URLs to the main project
     path("api/accounts/", include("accounts.urls")),
-
-    # Connect the tasks app URLs to the main project
     path("api/tasks/", include("tasks.urls")),
-
-    # Connect the projects app URLs to the main project
     path("api/projects/", include("projects.urls")),
+    path("api/workspaces/", include("workspaces.urls")),
 
-    # Generate the API schema in OpenAPI format
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
 
-    # Display API documentation using the Swagger interface
     path(
         "api/openapi/",
         SpectacularSwaggerView.as_view(url_name="schema"),

@@ -33,7 +33,8 @@ INSTALLED_APPS = [
     'drf_spectacular',
     'accounts',
     'tasks',
-    'projects'
+    'projects',
+    "workspaces",
 ]
 
 MIDDLEWARE = [
@@ -136,4 +137,6 @@ SPECTACULAR_SETTINGS = {
             }
         }
     },
+
+    'SECURITY': [{'BearerAuth': []}],
 }
