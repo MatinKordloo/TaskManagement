@@ -495,6 +495,10 @@ class TaskDetailView(APIView):
                 status=status.HTTP_404_NOT_FOUND
             )
 
+        from subtasks.repository import delete_subtasks_by_task
+
+        delete_subtasks_by_task(task_id)
+
         return Response({
             "message": "Task deleted successfully."
         })

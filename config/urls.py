@@ -10,6 +10,7 @@ from drf_spectacular.views import (
 urlpatterns = [
     path("api/accounts/", include("accounts.urls")),
     path("api/tasks/", include("tasks.urls")),
+    path("api/subtasks/", include("subtasks.urls")),
     path("api/projects/", include("projects.urls")),
     path("api/workspaces/", include("workspaces.urls")),
 
